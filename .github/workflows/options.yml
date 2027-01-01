@@ -1,0 +1,382 @@
+# Inputs against docs/configuration.md, one case per step. A step named
+# "expect ..." fails when the action did something else than the docs say.
+name: options
+
+on:
+  pull_request:
+    paths: ["options/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  fail-on:
+    if: github.event_name == 'pull_request'
+    name: fail-on=${{ matrix.fail_on }} / ${{ matrix.plan }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        fail_on: [none, error, destroy, changes]
+        plan: [nochange, create, destroy, errored]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: terraform init -input=false
+        working-directory: options/${{ matrix.plan }}
+      - run: terraform plan -input=false -lock=false -out=tfplan || echo "plan exited $?"
+        working-directory: options/${{ matrix.plan }}
+
+      - id: report
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/${{ matrix.plan }}/tfplan
+          working-directory: options/${{ matrix.plan }}
+          label: ${{ matrix.plan }}
+          check-name: report fail-on=${{ matrix.fail_on }} (${{ matrix.plan }})
+          fail-on: ${{ matrix.fail_on }}
+      - id: nostep
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/${{ matrix.plan }}/tfplan
+          working-directory: options/${{ matrix.plan }}
+          label: ${{ matrix.plan }}
+          check-name: report fail-on=${{ matrix.fail_on }} fail-step=false (${{ matrix.plan }})
+          fail-on: ${{ matrix.fail_on }}
+          fail-step: false
+          job-summary: false
+      - id: aggregate
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: tf-diff-viz-report
+          comment: none
+          check-name: aggregate fail-on=${{ matrix.fail_on }} (${{ matrix.plan }})
+          fail-on: ${{ matrix.fail_on }}
+
+      - name: expect the documented result
+        env:
+          FAIL_ON: ${{ matrix.fail_on }}
+          PLAN: ${{ matrix.plan }}
+          GOT: ${{ steps.report.outcome }} ${{ steps.nostep.outcome }} ${{ steps.aggregate.outcome }}
+          URLS: ${{ steps.report.outputs.check-url }} ${{ steps.nostep.outputs.check-url }} ${{ steps.aggregate.outputs.check-url }}
+          ERRORED: ${{ steps.report.outputs.errored }}
+        run: |
+          case "$FAIL_ON/$PLAN" in
+            none/*) want=success ;;
+            */errored) want=failure ;;
+            destroy/destroy | changes/destroy | changes/create) want=failure ;;
+            *) want=success ;;
+          esac
+          checks=""
+          for u in $URLS; do checks="$checks $(gh api "repos/$GITHUB_REPOSITORY/check-runs/${u##*/}" --jq .conclusion)"; done
+          echo "errored=$ERRORED want=$want steps: $GOT checks:$checks"
+          [[ "$GOT" == "$want success $want" ]] && [[ "$checks" == " $want $want $want" ]]
+
+  site-dir:
+    if: github.event_name == 'pull_request'
+    name: site-dir on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: terraform init -input=false && terraform plan -input=false -lock=false -out=tfplan
+        working-directory: options/destroy
+
+      - id: report
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: Prod / eu-west-1
+          check-name: site-dir (${{ matrix.os }})
+          site-dir: ${{ runner.temp }}/bucket
+      - name: show the tree
+        env:
+          OUT: ${{ toJSON(steps.report.outputs) }}
+          SITE_DIR: ${{ steps.report.outputs.site-dir }}
+          SITE_PATH: ${{ steps.report.outputs.site-path }}
+        run: |
+          echo "$OUT"
+          (cd "$SITE_DIR" && find . -type f | sort)
+          cat "$SITE_DIR/$SITE_PATH/run.json"
+          cmp "$SITE_DIR/$SITE_PATH/index.html" tf-diff-viz-report/index.html && echo "site page == out-dir page"
+          cmp "$SITE_DIR/$SITE_PATH/run.json" "$SITE_DIR"/index/workspaces/*/*.json && echo "index entry == run.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site-${{ matrix.os }}
+          path: ${{ runner.temp }}/bucket
+      - uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: tf-diff-viz-report
+          marker: site-${{ matrix.os }}
+          title: site-dir on ${{ matrix.os }}
+          check-name: aggregate (${{ matrix.os }})
+          workspace-url: https://plans.example.com/runs/pr-${{ github.event.pull_request.number }}/${{ github.event.pull_request.head.sha }}/${{ github.run_id }}-${{ github.run_attempt }}/{slug}/index.html
+
+      - id: again
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: Prod / eu-west-1
+          check: false
+          job-summary: false
+          site-dir: ${{ runner.temp }}/bucket
+      - id: sameslug
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: prod_EU west 1
+          check: false
+          job-summary: false
+          site-dir: ${{ runner.temp }}/bucket
+      - id: badpr
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: bad
+          pr-number: "1.5"
+          check: false
+          job-summary: false
+          site-dir: ${{ runner.temp }}/bucket
+      - run: echo hello > "$RUNNER_TEMP/bucket/foreign.txt"
+      - id: foreign
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: Prod / eu-west-1
+          check: false
+          job-summary: false
+          site-dir: ${{ runner.temp }}/bucket
+      - if: runner.os != 'Windows'
+        run: mkdir "$RUNNER_TEMP/linked" && ln -s /etc/hostname "$RUNNER_TEMP/linked/link"
+      - id: link
+        if: runner.os != 'Windows'
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: Prod / eu-west-1
+          check: false
+          job-summary: false
+          site-dir: ${{ runner.temp }}/linked
+      - name: expect only "again" to pass
+        env:
+          GOT: ${{ steps.again.outcome }} ${{ steps.sameslug.outcome }} ${{ steps.badpr.outcome }} ${{ steps.foreign.outcome }} ${{ steps.link.outcome }}
+        run: |
+          echo "again sameslug badpr foreign link: $GOT"
+          [[ "$GOT" == "success failure failure failure "* && "$GOT" != *" success" ]]
+
+  links-and-comments:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: terraform init -input=false && terraform plan -input=false -lock=false -out=tfplan
+        working-directory: options/destroy
+      - uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: Prod_EU
+          out-dir: reports/a
+          check: false
+          job-summary: false
+      - uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: prod-eu
+          out-dir: reports/b
+          check: false
+          job-summary: false
+      - name: workspace-url path
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url path
+          base-url: https://base.example.com/all
+          workspace-url: "https://plans.example.com/p/{slug}/index.html"
+      - name: workspace-url query
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url query
+          base-url: https://base.example.com/all
+          workspace-url: "https://plans.example.com/?ws={slug}"
+      - name: workspace-url noslug
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url noslug
+          base-url: https://base.example.com/all
+          workspace-url: "https://plans.example.com/all"
+      - name: workspace-url host
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url host
+          base-url: https://base.example.com/all
+          workspace-url: "https://{slug}.example.com/"
+      - name: workspace-url creds
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url creds
+          base-url: https://base.example.com/all
+          workspace-url: "https://user:pw@plans.example.com/{slug}"
+      - name: workspace-url scheme
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url scheme
+          base-url: https://base.example.com/all
+          workspace-url: "ftp://plans.example.com/{slug}"
+      - name: workspace-url unset
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          job-summary: false
+          check-name: workspace-url unset
+          base-url: https://base.example.com/all
+      - name: show the links in each check run
+        run: |
+          for n in path query noslug host creds scheme unset; do
+            echo "== $n"
+            gh api --method GET "repos/$GITHUB_REPOSITORY/commits/${{ github.event.pull_request.head.sha }}/check-runs" -f check_name="workspace-url $n" \
+              --jq '.check_runs[0].output.summary' | grep -oE '(https?|ftp)://[^ )">]*' | sort | uniq -c || echo "no links"
+          done
+      - id: m1
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: upsert
+          marker: modes
+          title: comment modes
+          job-summary: false
+          check: false
+      - id: m2
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: upsert
+          marker: modes
+          title: comment modes
+          job-summary: false
+          check: false
+      - id: m3
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: recreate
+          marker: modes
+          title: comment modes
+          job-summary: false
+          check: false
+      - id: m4
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: new
+          marker: modes
+          title: comment modes
+          job-summary: false
+          check: false
+      - id: m5
+        uses: Vydno/tf-diff-viz/aggregate@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          reports-dir: reports
+          comment: none
+          marker: modes
+          title: comment modes
+          job-summary: false
+          check: false
+      - name: expect the documented comment modes
+        env:
+          A: ${{ steps.m1.outputs.comment-url }}
+          B: ${{ steps.m2.outputs.comment-url }}
+          C: ${{ steps.m3.outputs.comment-url }}
+          D: ${{ steps.m4.outputs.comment-url }}
+          E: ${{ steps.m5.outputs.comment-url }}
+        run: |
+          printf '%s\n' "upsert $A" "upsert $B" "recreate $C" "new $D" "none $E"
+          [[ -n "$A" && "$A" == "$B" && "$C" != "$B" && "$D" != "$C" && -n "$D" && -z "$E" ]]
+          ! gh api "repos/$GITHUB_REPOSITORY/issues/comments/${A##*-}" --silent
+
+  manual:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: terraform init -input=false && terraform plan -input=false -lock=false -out=tfplan
+        working-directory: options/destroy
+      - id: nopr
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: manual
+          site-dir: ${{ runner.temp }}/bucket
+      - id: nosha
+        continue-on-error: true
+        uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: options/destroy/tfplan
+          working-directory: options/destroy
+          label: manual
+          pr-number: 1
+          check: false
+          job-summary: false
+          site-dir: ${{ runner.temp }}/bucket2
+      - name: expect scope manual, and a failure without head-sha
+        run: |
+          echo "${{ steps.nopr.outputs.site-path }} ${{ steps.nosha.outcome }}"
+          [[ "${{ steps.nopr.outputs.site-path }}" == runs/manual/$GITHUB_SHA/* && "${{ steps.nosha.outcome }}" == failure ]]

@@ -1,0 +1,27 @@
+# Read by the discover action (matrix.yml and monorepo.yml).
+workspaces:
+  - name: staging
+    dir: envs/staging
+  - name: 'odd | <b>x</b> `y` @osaushkin #1 ![i](https://example.com/x.png) *z*'
+    dir: envs/special
+  - name: big
+    dir: envs/big
+  - name: huge
+    dir: envs/huge
+    max_resources: 5000
+  - name: broken
+    dir: envs/broken
+  - name: 'one, two'
+    dir: envs/comma
+  - name: app / eu-west-1
+    dir: roots/app
+    watch:
+      - modules/**
+  - name: secret
+    dir: roots/secret
+    watch:
+      - modules/**
+    show_sensitive: true
+  - name: secret (flag off)
+    slug: secret-masked
+    dir: roots/secret

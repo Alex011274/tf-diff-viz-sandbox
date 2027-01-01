@@ -1,0 +1,51 @@
+# By default, pull requests from forks get a read-only GITHUB_TOKEN, so the plan
+# job cannot comment or publish checks. The fix is two workflows: an untrusted one that
+# only produces artifacts, and a trusted one that publishes them.
+#
+# Never grant the plan job cloud credentials on `pull_request_target` — that
+# runs code from the fork with your secrets. This split keeps the privileged
+# half away from fork code entirely.
+
+# ---------------------------------------------------------------------------
+# .github/workflows/terraform-plan.yml  (untrusted, read-only)
+# ---------------------------------------------------------------------------
+name: terraform plan
+
+on:
+  pull_request:
+    paths: ["fork-infra/**"]
+
+permissions:
+  contents: read # nothing else, on purpose
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+
+      - run: terraform init -input=false -backend=false
+        working-directory: fork-infra
+
+      - run: terraform plan -input=false -lock=false -out=tfplan
+        working-directory: fork-infra
+
+      - uses: Vydno/tf-diff-viz@2dd255598db687ac90ccb95f48f428ba89deee94
+        with:
+          plan: fork-infra/tfplan
+          working-directory: fork-infra
+          label: production
+          # No token to use, so keep the privileged side switched off here.
+          check: false
+
+      # The report only. Which pull request and commit it belongs to is not for
+      # this job to say: a fork can edit this file and upload anything.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tf-diff-viz-report
+          path: tf-diff-viz-report
+          retention-days: 3

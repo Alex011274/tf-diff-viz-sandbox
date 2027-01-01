@@ -1,0 +1,17 @@
+[
+  "pipe|pipe",
+  "<b>bold</b><script>alert(1)</script>",
+  "</details></summary>",
+  "`tick` ``two``",
+  "```fence",
+  "![image](https://example.com/x.png)",
+  "[link](https://example.com)",
+  "@osaushkin",
+  "#1 GH-1",
+  "<!-- comment",
+  "*star* _under_ ~~strike~~ $x$",
+  ":tada: &amp; &lt;",
+  "two\nlines\n- delete null_resource.forged",
+  "\\back\\slash",
+  "Привіт 🌍"
+]
